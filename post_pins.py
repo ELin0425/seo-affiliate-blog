@@ -158,6 +158,13 @@ def post_pin(token: str, board_id: str, pin: dict, dry_run: bool = False) -> str
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
+def write_queue(queue):
+    """Atomic write: a full disk once truncated queue.json to 0 bytes."""
+    tmp = QUEUE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(queue, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(QUEUE_FILE)
+
+
 def run(post_all: bool = False, dry_run: bool = False):
     if not QUEUE_FILE.exists():
         print("No queue found. Run pins.py first.")
@@ -197,7 +204,7 @@ def run(post_all: bool = False, dry_run: bool = False):
 
         if not post_all and not dry_run:
             # Save progress after each pin
-            QUEUE_FILE.write_text(json.dumps(queue, indent=2, ensure_ascii=False), encoding="utf-8")
+            write_queue(queue)
 
         time.sleep(2)  # be gentle with the API
 
@@ -208,7 +215,7 @@ def run(post_all: bool = False, dry_run: bool = False):
             break
 
     if not dry_run:
-        QUEUE_FILE.write_text(json.dumps(queue, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_queue(queue)
 
     remaining = sum(1 for p in queue if not p["posted"] and not p.get("skipped_price"))
     skipped = sum(1 for p in queue if p.get("skipped_price"))

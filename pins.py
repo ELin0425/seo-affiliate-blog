@@ -23,7 +23,7 @@ from io import BytesIO
 from pathlib import Path
 
 from dotenv import load_dotenv
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 # Amazon serves a ~4KB bot-check stub to Python's requests/urllib (even with a
 # browser User-Agent) but serves the real page to curl. Shelling out to curl
@@ -230,13 +230,10 @@ def make_product_pin(product_name: str, affiliate_url: str, product_image: Image
     # Top product image (top 63%)
     top_h = 940
     src = product_image if product_image else _placeholder_image(product_name)
-    src = src.copy()
-    src.thumbnail((PIN_W, top_h), Image.LANCZOS)
-    paste_x = (PIN_W - src.width) // 2
-    paste_y = (top_h - src.height) // 2
-    img.paste(src, (paste_x, paste_y))
+    src = ImageOps.fit(src, (PIN_W, top_h), Image.LANCZOS)  # cover-crop, no letterbox
+    img.paste(src, (0, 0))
 
-    # Clean white background for bottom panel
+    # Dark bottom panel
     draw.rectangle([0, top_h, PIN_W, PIN_H], fill="#1a1a2e")
 
     font_name  = _load_font(48, bold=True)
@@ -374,8 +371,15 @@ def load_queue() -> list[dict]:
     return []
 
 
+def write_queue(queue):
+    """Atomic write: a full disk once truncated queue.json to 0 bytes."""
+    tmp = QUEUE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(queue, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(QUEUE_FILE)
+
+
 def save_queue(queue: list[dict]):
-    QUEUE_FILE.write_text(json.dumps(queue, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_queue(queue)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -397,11 +401,13 @@ def generate_pins():
         # Use the blog's saved hero image first, fall back to Amazon scrape
         first_product = post["products"][0] if post["products"] else None
         article_img = None
+        has_hero = False
         if post.get("image_url"):
             img_filename = post["image_url"].split("/")[-1]
             img_local = BLOG_REPO / "assets" / "images" / "posts" / img_filename
             if img_local.exists():
                 article_img = Image.open(str(img_local)).convert("RGB")
+                has_hero = True
                 print(f"  Using hero image: {img_filename}")
         if not article_img and first_product:
             print(f"  Fetching image for {first_product['name']} from Amazon...")
@@ -452,7 +458,8 @@ def generate_pins():
                 continue
 
             print(f"  Generating product pin for {product['name'][:40]}...")
-            prod_img = fetch_product_image(product["asin"]) if product["asin"] != first_product["asin"] else article_img
+            # product pins reuse the blog's hero image (same look as the site); Amazon photo only if no hero
+            prod_img = article_img if has_hero else (fetch_product_image(product["asin"]) if product["asin"] != first_product["asin"] else article_img)
             pin = make_product_pin(product["name"], product["url"], prod_img, price_ceiling=ceiling)
             img_path = IMAGES_DIR / f"{product_key}.png"
             pin.save(str(img_path), "PNG")

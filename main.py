@@ -174,41 +174,45 @@ def research_products(keyword: str) -> list[dict]:
     products = []
     seen_asins = set()
 
-    # Try two different search angles to get a good product mix
-    queries = [
-        f"site:amazon.com {keyword}",
-        f"amazon best {keyword} reviews",
-    ]
+    # Claude's web search returns real Amazon result URLs; the free DuckDuckGo
+    # search stopped returning product links (0-1 per query) in late 2026.
+    try:
+        response = client.messages.create(
+            model=MODEL,
+            max_tokens=2000,
+            tools=[{"type": "web_search_20250305", "name": "web_search",
+                    "max_uses": 3, "allowed_domains": ["amazon.com"]}],
+            messages=[{"role": "user", "content":
+                f"Find Amazon product pages for: {keyword}. Run 3 searches, each naming a "
+                "different popular brand plus the product type and 'amazon.com/dp' (for "
+                "example 'OXO salad spinner amazon.com/dp'). Generic 'best ...' queries return "
+                "no product pages. Reply with just 'done'."}],
+        )
+    except anthropic.APIStatusError as e:
+        raise SkipTopicError(f"Product search failed for '{keyword}': {e}")
 
-    for query in queries:
-        if len(products) >= 7:
-            break
-        try:
-            with DDGS() as ddgs:
-                hits = list(ddgs.text(query, max_results=12))
-
-            for hit in hits:
-                url = hit.get("href", "")
-                asin = _extract_asin(url)
-                if not asin or asin in seen_asins:
-                    continue
-
-                title = _clean_title(hit.get("title", ""))
-                if not title:
-                    continue
-
-                seen_asins.add(asin)
-                products.append({
-                    "name": title,
-                    "asin": asin,
-                    "url": f"https://www.amazon.com/dp/{asin}?tag={AFFILIATE_TAG}",
-                    "snippet": hit.get("body", "")[:120],
-                })
-
-        except Exception as e:
-            print(f"  Product search failed for '{query}' (non-fatal): {e}")
-
-        time.sleep(1)
+    brand_count = {}
+    for block in response.content:
+        # an errored search has an error object here instead of a list
+        if block.type != "web_search_tool_result" or not isinstance(block.content, list):
+            continue
+        for hit in block.content:
+            asin = _extract_asin(hit.url)
+            title = _clean_title(hit.title or "")
+            if not asin or asin in seen_asins or title.lower() in ("", "amazon.com"):
+                continue
+            # at most 2 per brand (first word of the title) so a roundup isn't one brand
+            brand = title.split()[0].lower()
+            if brand_count.get(brand, 0) >= 2:
+                continue
+            brand_count[brand] = brand_count.get(brand, 0) + 1
+            seen_asins.add(asin)
+            products.append({
+                "name": title,
+                "asin": asin,
+                "url": f"https://www.amazon.com/dp/{asin}?tag={AFFILIATE_TAG}",
+                "snippet": "",
+            })
 
     if len(products) < 3:
         raise SkipTopicError(
